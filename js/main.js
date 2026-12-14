@@ -268,7 +268,7 @@ function shotPose(id, u, T) {
     }
     case 'side': { const a = 1.25 + u * 0.35; return [V(Math.sin(a) * 26, -4 + 6 * u, Math.cos(a) * 26), V(0, 0, D * 0.35)]; }
     case 'over': return [V(tp.x * 0.6 - 3, tp.y * 0.6 + 5, D + 6), V(tp.x * 0.8, tp.y * 0.8, 0)];
-    case 'front': default: return [V(Math.sin(u * 0.6 - 0.3) * 4, -1.2, 31), V(0, -1.6, 0)];   // 아래 조작 막대에 가리지 않게 조금 위로
+    case 'front': default: return [V(Math.sin(u * 0.6 - 0.3) * 4, -2.2, 35), V(0, -2.8, 0)];   // 아래 조작 막대에 가리지 않게 조금 위로
   }
 }
 function updateCamera(dt) {
