@@ -101,5 +101,153 @@ place();put();}
 document.addEventListener("fullscreenchange",place);document.addEventListener("webkitfullscreenchange",place);
 if(document.body)add();else document.addEventListener("DOMContentLoaded",add);
 }catch(e){}})();</script>
+<script id="panel-kit">(function () {
+  // 패널 도구: 휴대폰·태블릿(좁은 화면 또는 터치)에서 패널을 숨겼다 보였다 하고, 작은 패널은 끌어서 옮긴다.
+  // CFG: [{ s: 선택자, n: 이름, d: 1(끌기 가능), c: "숨겼을 때 더할 CSS({{B}} = 이 패널이 꺼진 body)" }]
+  var CFG = /*PK-CFG*/[{"s": "#title", "n": "제목", "d": 1}, {"s": "#bar", "n": "조작", "d": 1}, {"b": "#intro, #start, #loading, .loading, #load"}]/*PK-END*/;
+  var BLK = CFG.filter(function (c) { return c.b; }).map(function (c) { return c.b; }).join(",");   // 이것이 보이는 동안(첫 화면·로딩)은 패널 단추를 감춘다
+  CFG = CFG.filter(function (c) { return c.s; });
+  if (!CFG.length || window.__panelKit) return;
+  window.__panelKit = 1;
+  var mq = matchMedia("(max-width: 900px), (pointer: coarse)");
+  var css = "#pk-layer{position:fixed;inset:0;pointer-events:none;z-index:2147483000;font:600 13px system-ui,'Noto Sans KR',sans-serif}" +
+    "#pk-layer .pk-pill{position:fixed;display:flex;gap:2px;padding:2px;border-radius:999px;background:rgba(10,16,30,.82);border:1px solid rgba(255,255,255,.28);box-shadow:0 3px 10px rgba(0,0,0,.35);pointer-events:auto;touch-action:none;transition:opacity .2s}" +
+    "#pk-layer .pk-pill button,#pk-dock button{all:unset;cursor:pointer;color:#fff;min-width:26px;height:24px;line-height:24px;text-align:center;border-radius:999px;font-size:14px}" +
+    "#pk-layer .pk-pill button:active{background:rgba(255,255,255,.2)}" +
+    "#pk-layer .pk-pill .pk-grip{cursor:grab;letter-spacing:-1px}" +
+    "#pk-dock{position:fixed;right:0;top:46%;pointer-events:auto;touch-action:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px}" +
+    "#pk-dock .pk-tab{background:rgba(10,16,30,.85);border:1px solid rgba(255,255,255,.3);border-right:0;border-radius:12px 0 0 12px;padding:7px 8px 7px 10px;height:auto;line-height:1.2;writing-mode:vertical-rl;font-size:13px;box-shadow:0 3px 12px rgba(0,0,0,.4)}" +
+    "#pk-dock .pk-tab b{display:inline-block;margin-top:4px;background:#ffb35c;color:#0a0d1c;border-radius:9px;padding:2px 0;writing-mode:horizontal-tb;font-size:11px;min-width:17px}" +
+    "#pk-menu{display:none;flex-direction:column;gap:4px;margin-right:6px;padding:8px;border-radius:14px;background:rgba(10,16,30,.92);border:1px solid rgba(255,255,255,.3);box-shadow:0 6px 22px rgba(0,0,0,.5);max-height:70vh;overflow:auto}" +
+    "#pk-menu.on{display:flex}" +
+    "#pk-menu button{display:block;text-align:left;padding:0 12px;height:34px;line-height:34px;white-space:nowrap;background:rgba(255,255,255,.07);border-radius:9px}" +
+    "#pk-menu button.off{color:rgba(255,255,255,.55);text-decoration:line-through}" +
+    "#pk-menu button.all{background:#ffb35c;color:#0a0d1c;text-align:center;font-weight:700}" +
+    "[data-pk-off]{display:none!important}";
+  var st = document.createElement("style"); st.id = "pk-style";
+  CFG.forEach(function (c, i) { if (c.c) css += c.c.split("{{B}}").join("body.pk-off-" + i); });
+  st.textContent = css;
+  var H = CFG.map(function (c, i) { return { c: c, i: i, off: false, el: null, pill: null }; });
+  var layer, dock, menu, tab, on = false, drag = null, raf = 0;
+  function el(h) { var e = document.querySelector(h.c.s); h.el = e; return e; }
+  function visible(e) {
+    if (!e || !e.isConnected) return null;
+    var r = e.getBoundingClientRect();
+    if (r.width < 40 || r.height < 20 || r.bottom < 4 || r.right < 4 || r.top > innerHeight - 4 || r.left > innerWidth - 4) return null;
+    var s = getComputedStyle(e); if (s.visibility === "hidden" || +s.opacity < 0.05) return null;
+    return r;
+  }
+  function kick() { try { dispatchEvent(new Event("resize")); } catch (x) { /* 무시 */ } }
+  function setOff(h, v) {
+    h.off = v; var e = el(h);
+    if (e) { if (v) e.setAttribute("data-pk-off", ""); else e.removeAttribute("data-pk-off"); }
+    document.body.classList.toggle("pk-off-" + h.i, v);
+    draw(); setTimeout(kick, 30);
+  }
+  function mkPill(h) {
+    var p = document.createElement("div"); p.className = "pk-pill";
+    if (h.c.d) { var g = document.createElement("button"); g.className = "pk-grip"; g.textContent = "⠿"; g.title = h.c.n + " 옮기기 (두 번 누르면 제자리)"; g.setAttribute("aria-label", g.title); p.appendChild(g);
+      g.addEventListener("pointerdown", function (ev) { startDrag(h, ev); });
+      g.addEventListener("dblclick", function () { resetPos(h); }); }
+    var x = document.createElement("button"); x.textContent = "✕"; x.title = h.c.n + " 숨기기"; x.setAttribute("aria-label", x.title);
+    x.addEventListener("click", function (ev) { ev.stopPropagation(); setOff(h, true); });
+    p.appendChild(x); layer.appendChild(p); h.pill = p;
+  }
+  function startDrag(h, ev) {
+    var e = el(h); if (!e) return; ev.preventDefault();
+    var r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    if (!h.saved) h.saved = ["left", "top", "right", "bottom", "width", "margin"].map(function (k) { return [k, e.style.getPropertyValue(k), e.style.getPropertyPriority(k)]; });
+    var L = parseFloat(s.left), T = parseFloat(s.top);
+    if (!isFinite(L)) L = r.left; if (!isFinite(T)) T = r.top;
+    e.style.setProperty("width", r.width + "px", "important");
+    e.style.setProperty("right", "auto", "important"); e.style.setProperty("bottom", "auto", "important");
+    e.style.setProperty("left", L + "px", "important"); e.style.setProperty("top", T + "px", "important");
+    var r2 = e.getBoundingClientRect(); L += r.left - r2.left; T += r.top - r2.top;   // 너비를 고정하며 생긴 어긋남 보정
+    e.style.setProperty("left", L + "px", "important"); e.style.setProperty("top", T + "px", "important");
+    drag = { h: h, e: e, id: ev.pointerId, x: ev.clientX, y: ev.clientY, L: L, T: T, r: r };
+    try { ev.target.setPointerCapture(ev.pointerId); } catch (x) { /* 무시 */ }
+  }
+  function moveDrag(ev) {
+    if (!drag || ev.pointerId !== drag.id) return;
+    var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y, r = drag.r, m = 44;
+    dx = Math.min(Math.max(dx, m - r.right), innerWidth - m - r.left);   // 적어도 m px 은 화면 안에 남긴다
+    dy = Math.min(Math.max(dy, 6 - r.top), innerHeight - m - r.top);
+    drag.e.style.setProperty("left", drag.L + dx + "px", "important");
+    drag.e.style.setProperty("top", drag.T + dy + "px", "important");
+    draw();
+  }
+  function endDrag(ev) { if (drag && ev.pointerId === drag.id) { drag = null; kick(); } }
+  function resetPos(h) {
+    var e = el(h); if (!e || !h.saved) return;
+    h.saved.forEach(function (a) { if (a[1]) e.style.setProperty(a[0], a[1], a[2]); else e.style.removeProperty(a[0]); });
+    h.saved = null; draw();
+  }
+  function draw() {
+    if (!on) return;
+    var blocked = false;
+    if (BLK) { var bl = document.querySelectorAll(BLK); for (var k = 0; k < bl.length; k++) if (visible(bl[k])) blocked = true; }
+    layer.style.display = blocked ? "none" : "";
+    if (blocked) return;
+    var hid = 0;
+    H.forEach(function (h) {
+      var e = el(h);
+      if (h.off && e) { hid++; if (!e.hasAttribute("data-pk-off")) e.setAttribute("data-pk-off", ""); }
+      var r = h.off ? null : visible(e);
+      if (!h.pill) mkPill(h);
+      if (!r) { h.pill.style.display = "none"; return; }
+      h.pill.style.display = "flex";
+      // 오른쪽 위 모서리에 걸쳐 둔다 (제목을 가리지 않게). p:"l" 이면 왼쪽 위 (오른쪽 위에 원래 닫기 단추가 있을 때)
+      var w = h.pill.offsetWidth || 56, x = h.c.p === "l" ? r.left + 10 : r.right - w - 10, y = r.top - 13;
+      if (y < 2) {   // 화면 맨 위에 붙은 패널: 오른쪽 옆에 자리가 있으면 옆에, 없으면 안쪽 위에
+        if (h.c.p !== "l" && r.right + w + 6 < innerWidth - 40) { x = r.right + 4; y = Math.max(2, r.top + (r.height - 24) / 2); }
+        else y = Math.max(2, r.top + 2);
+      }
+      x = Math.min(Math.max(2, x), innerWidth - w - 2);
+      h.pill.style.left = x + "px"; h.pill.style.top = y + "px";
+    });
+    tab.innerHTML = "패널" + (hid ? "<b>" + hid + "</b>" : "");
+    if (menu.classList.contains("on")) fillMenu();
+  }
+  function fillMenu() {
+    menu.innerHTML = "";
+    var anyOn = H.some(function (h) { return !h.off; });
+    var all = document.createElement("button"); all.className = "all"; all.textContent = anyOn ? "모두 숨기기" : "모두 보이기";
+    all.onclick = function () { H.forEach(function (h) { setOff(h, anyOn); }); };
+    menu.appendChild(all);
+    H.forEach(function (h) {
+      if (!el(h)) return;   // 이 화면에 없는 패널은 메뉴에도 넣지 않는다
+      var b = document.createElement("button"); b.textContent = (h.off ? "○ " : "● ") + h.c.n; if (h.off) b.className = "off";
+      b.onclick = function () { setOff(h, !h.off); };
+      menu.appendChild(b);
+      if (h.saved) { var r = document.createElement("button"); r.textContent = "↺ " + h.c.n + " 제자리"; r.onclick = function () { resetPos(h); fillMenu(); }; menu.appendChild(r); }
+    });
+  }
+  function loop() { raf = 0; if (!on) return; draw(); raf = setTimeout(loop, 160); }
+  function start() {
+    if (on) return; on = true;
+    if (!layer) {
+      document.head.appendChild(st);
+      layer = document.createElement("div"); layer.id = "pk-layer";
+      dock = document.createElement("div"); dock.id = "pk-dock";
+      menu = document.createElement("div"); menu.id = "pk-menu";
+      tab = document.createElement("button"); tab.className = "pk-tab"; tab.title = "패널 숨기기·보이기";
+      tab.onclick = function () { menu.classList.toggle("on"); fillMenu(); };
+      dock.appendChild(tab); dock.appendChild(menu); layer.appendChild(dock);
+      addEventListener("pointermove", moveDrag); addEventListener("pointerup", endDrag); addEventListener("pointercancel", endDrag);
+      addEventListener("resize", function () { if (on) draw(); });
+      document.addEventListener("pointerdown", function (ev) { if (menu.classList.contains("on") && !dock.contains(ev.target)) menu.classList.remove("on"); }, true);
+    }
+    (document.body || document.documentElement).appendChild(layer);
+    loop();
+  }
+  function stop() {
+    if (!on) return; on = false;
+    H.forEach(function (h) { if (h.off) setOff(h, false); resetPos(h); });
+    if (layer) layer.remove();
+  }
+  function sync() { if (mq.matches) start(); else stop(); }
+  if (mq.addEventListener) mq.addEventListener("change", sync); else mq.addListener(sync);
+  if (document.body) sync(); else document.addEventListener("DOMContentLoaded", sync);
+})();</script>
 </body>
 </html>
